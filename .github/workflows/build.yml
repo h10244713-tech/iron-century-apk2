@@ -1,0 +1,152 @@
+name: Build HTML APK from Split ZIP
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main" ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install unzip
+        run: sudo apt-get update && sudo apt-get install -y unzip
+
+      - name: Create WebView Android project
+        run: |
+          mkdir -p app/src/main/java/com/ironcentury/game app/src/main/res/values app/src/main/assets
+
+          cat << 'EOF' > settings.gradle
+          rootProject.name = "IronCentury"
+          include ':app'
+          EOF
+
+          cat << 'EOF' > build.gradle
+          buildscript {
+            repositories { google(); mavenCentral() }
+            dependencies { classpath 'com.android.tools.build:gradle:8.5.2' }
+          }
+          allprojects {
+            repositories { google(); mavenCentral() }
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle
+          plugins {
+            id 'com.android.application'
+          }
+          android {
+            namespace "com.ironcentury.game"
+            compileSdk 34
+            defaultConfig {
+              applicationId "com.ironcentury.game"
+              minSdk 24
+              targetSdk 34
+              versionCode 1
+              versionName "1.0"
+            }
+            buildTypes {
+              release { minifyEnabled false }
+            }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET" />
+            <application android:label="Iron Century" android:usesCleartextTraffic="true">
+              <activity android:name=".MainActivity" android:exported="true"
+                android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN" />
+                  <category android:name="android.intent.category.LAUNCHER" />
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/strings.xml
+          <resources>
+            <string name="app_name">Iron Century</string>
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/ironcentury/game/MainActivity.java
+          package com.ironcentury.game;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          public class MainActivity extends Activity {
+            @Override
+            protected void onCreate(Bundle savedInstanceState) {
+              super.onCreate(savedInstanceState);
+              getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+              );
+              WebView webView = new WebView(this);
+              WebSettings s = webView.getSettings();
+              s.setJavaScriptEnabled(true);
+              s.setDomStorageEnabled(true);
+              s.setAllowFileAccess(true);
+              webView.setWebViewClient(new WebViewClient());
+              webView.loadUrl("file:///android_asset/index.html");
+              setContentView(webView);
+            }
+          }
+          EOF
+
+      - name: Download, join, and extract split ZIPs
+        run: |
+          mkdir -p work/extracted && cd work
+          BASE="https://github.com/h10244713-tech/iron-century-apk2/releases/download/0.9beta"
+
+          curl -fSL "${BASE}/Iron-Century-1-main(Copy).zip"  -o part0
+          curl -fSL "${BASE}/Iron-Century-1-main(Copy0).zip" -o part1
+          curl -fSL "${BASE}/Iron-Century-1-main(Copy1).zip" -o part2
+
+          cat part0 part1 part2 > merged.zip
+          if unzip -qo merged.zip -d extracted 2>/dev/null; then
+            echo "Merged ZIP extracted cleanly."
+          else
+            mv part0 p.zip
+            unzip -qo p.zip -d extracted || true
+          fi
+
+          INDEX_PATH=$(find extracted -name "index.html" | head -n 1)
+          if [ -n "$INDEX_PATH" ]; then
+            SRC_DIR=$(dirname "$INDEX_PATH")
+            cp -r "$SRC_DIR"/* ../app/src/main/assets/
+          else
+            cp -r extracted/* ../app/src/main/assets/ 2>/dev/null || true
+          fi
+
+      - name: Build APK
+        run: |
+          gradle wrapper --gradle-version 8.7 --distribution-type bin
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: iron-century-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
